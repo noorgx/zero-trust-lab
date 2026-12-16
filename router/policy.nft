@@ -1,0 +1,80 @@
+#!/usr/sbin/nft -f
+# Zone policy. Default deny between zones; each allow names who may reach what, on which port.
+# Interfaces are found by address at start (start.sh renames them to the zone names below).
+flush ruleset
+
+define USERS   = 10.10.10.0/24
+define SERVERS = 10.10.20.0/24
+define DATA    = 10.10.21.0/24
+define GUEST   = 10.10.30.0/24
+define DMZ     = 10.10.50.0/24
+define MGMT    = 10.10.99.0/24
+define AWS     = 10.20.10.0/24
+
+define PROXY    = 10.10.50.10   # Pomerium: the only way users reach apps
+define HEADSCALE = 10.10.50.20
+define TSGW     = 10.10.50.30   # Tailscale subnet router (remote access connector)
+define GITEA    = 10.10.20.10
+define PAYROLL  = 10.10.20.20
+define DB       = 10.10.21.10
+define LOGS     = 10.10.99.20   # Wazuh (syslog) and Loki
+define AWSAPI   = 10.20.10.10
+
+table inet zt {
+  chain forward {
+    type filter hook forward priority filter; policy drop;
+    ct state established,related accept
+    ct state invalid drop
+
+    # Users: apps only through the identity-aware proxy; internet on web ports; nothing else.
+    iifname "users" ip daddr $PROXY tcp dport 443 accept
+    iifname "users" oifname "wan" tcp dport { 80, 443 } accept
+    iifname "users" udp dport 53 accept
+
+    # Guests: internet only.
+    iifname "guest" oifname "wan" tcp dport { 80, 443 } accept
+    iifname "guest" udp dport 53 accept
+
+    # DMZ: the proxy and the remote-access connector reach the app ports, nothing more.
+    ip saddr { $PROXY, $TSGW } ip daddr $GITEA tcp dport { 3000, 22 } accept
+    ip saddr { $PROXY, $TSGW } ip daddr $PAYROLL tcp dport 8080 accept
+    ip saddr { $PROXY, $HEADSCALE } ip daddr 10.10.99.30 tcp dport 8080 accept   # Keycloak (OIDC)
+    ip saddr $PROXY ip daddr 10.10.99.40 tcp dport 3000 accept                     # Grafana, it-admins only (proxy policy)
+    iifname "dmz" oifname "wan" accept                                            # proxy/headscale egress
+
+    # Data zone: only payroll talks to the database.
+    ip saddr $PAYROLL ip daddr $DB tcp dport 5432 accept
+    # Apps fetch the proxy's signing keys (JWKS) to verify identity themselves.
+    ip saddr $SERVERS ip daddr $PROXY tcp dport 443 accept
+
+    # Site to site (WireGuard): office servers <-> AWS API on 8443 only.
+    ip saddr $SERVERS ip daddr $AWSAPI tcp dport 8443 accept
+    iifname "wg0" ip saddr $AWS ip daddr $GITEA tcp dport 3000 accept
+
+    # Management: admins reach everything; every zone may ship logs to the log host.
+    iifname "mgmt" accept
+    ip daddr $LOGS udp dport 514 accept
+    ip daddr $LOGS tcp dport 3100 accept
+
+    # Everything else: logged (to Wazuh via ulogd2) and dropped.
+    log group 1 prefix "ZT-DROP " counter drop
+  }
+
+  chain input {
+    type filter hook input priority filter; policy drop;
+    iif lo accept
+    ct state established,related accept
+    iifname "wan" udp dport 51820 accept            # WireGuard from the AWS gateway
+    iifname "mgmt" tcp dport 22 accept
+    icmp type echo-request limit rate 5/second accept
+    log group 1 prefix "ZT-INPUT-DROP " counter drop
+  }
+
+  chain postrouting {
+    type nat hook postrouting priority srcnat;
+    # Servers see the router as the source (their images cannot add routes back); the router logs
+    # the real source before translation.
+    oifname { "servers", "data", "dmz", "mgmt" } masquerade
+    oifname "wan" ip saddr != { 10.99.0.0/24 } masquerade
+  }
+}
