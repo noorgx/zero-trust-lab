@@ -1,0 +1,159 @@
+{
+ "realm": "zt",
+ "enabled": true,
+ "displayName": "ZT Lab",
+ "sslRequired": "external",
+ "bruteForceProtected": true,
+ "failureFactor": 5,
+ "waitIncrementSeconds": 60,
+ "otpPolicyType": "totp",
+ "otpPolicyAlgorithm": "HmacSHA1",
+ "otpPolicyDigits": 6,
+ "otpPolicyPeriod": 30,
+ "eventsEnabled": true,
+ "enabledEventTypes": [
+  "LOGIN",
+  "LOGIN_ERROR",
+  "LOGOUT"
+ ],
+ "adminEventsEnabled": true,
+ "groups": [
+  {
+   "name": "engineering"
+  },
+  {
+   "name": "finance"
+  },
+  {
+   "name": "it-admins"
+  }
+ ],
+ "users": [
+  {
+   "username": "alice",
+   "firstName": "Alice",
+   "lastName": "Moreau",
+   "email": "alice@zt.lab",
+   "emailVerified": true,
+   "enabled": true,
+   "groups": [
+    "/engineering"
+   ],
+   "credentials": [
+    {
+     "type": "password",
+     "value": "Alice-lab-only-2026",
+     "temporary": false
+    },
+    {
+     "type": "otp",
+     "userLabel": "authenticator",
+     "secretData": "{\"value\": \"ALICETOTPSECRET1\"}",
+     "credentialData": "{\"subType\": \"totp\", \"digits\": 6, \"counter\": 0, \"period\": 30, \"algorithm\": \"HmacSHA1\"}"
+    }
+   ]
+  },
+  {
+   "username": "bob",
+   "firstName": "Bob",
+   "lastName": "Okafor",
+   "email": "bob@zt.lab",
+   "emailVerified": true,
+   "enabled": true,
+   "groups": [
+    "/finance"
+   ],
+   "credentials": [
+    {
+     "type": "password",
+     "value": "Bob-lab-only-2026",
+     "temporary": false
+    },
+    {
+     "type": "otp",
+     "userLabel": "authenticator",
+     "secretData": "{\"value\": \"BOBTOTPSECRET123\"}",
+     "credentialData": "{\"subType\": \"totp\", \"digits\": 6, \"counter\": 0, \"period\": 30, \"algorithm\": \"HmacSHA1\"}"
+    }
+   ]
+  },
+  {
+   "username": "ivan",
+   "firstName": "Ivan",
+   "lastName": "Petrov",
+   "email": "ivan@zt.lab",
+   "emailVerified": true,
+   "enabled": true,
+   "groups": [
+    "/it-admins",
+    "/engineering"
+   ],
+   "credentials": [
+    {
+     "type": "password",
+     "value": "Ivan-lab-only-2026",
+     "temporary": false
+    },
+    {
+     "type": "otp",
+     "userLabel": "authenticator",
+     "secretData": "{\"value\": \"IVANTOTPSECRET12\"}",
+     "credentialData": "{\"subType\": \"totp\", \"digits\": 6, \"counter\": 0, \"period\": 30, \"algorithm\": \"HmacSHA1\"}"
+    }
+   ]
+  }
+ ],
+ "clients": [
+  {
+   "clientId": "pomerium",
+   "name": "Pomerium",
+   "enabled": true,
+   "protocol": "openid-connect",
+   "publicClient": false,
+   "secret": "pomerium-lab-client-secret",
+   "redirectUris": [
+    "https://authenticate.zt.lab/oauth2/callback"
+   ],
+   "standardFlowEnabled": true,
+   "directAccessGrantsEnabled": false,
+   "protocolMappers": [
+    {
+     "name": "groups",
+     "protocol": "openid-connect",
+     "protocolMapper": "oidc-group-membership-mapper",
+     "config": {
+      "full.path": "false",
+      "id.token.claim": "true",
+      "access.token.claim": "true",
+      "userinfo.token.claim": "true",
+      "claim.name": "groups"
+     }
+    }
+   ]
+  },
+  {
+   "clientId": "headscale",
+   "enabled": true,
+   "protocol": "openid-connect",
+   "publicClient": false,
+   "secret": "headscale-lab-client-secret",
+   "redirectUris": [
+    "http://198.18.0.30:8080/oidc/callback"
+   ],
+   "standardFlowEnabled": true,
+   "protocolMappers": [
+    {
+     "name": "groups",
+     "protocol": "openid-connect",
+     "protocolMapper": "oidc-group-membership-mapper",
+     "config": {
+      "full.path": "false",
+      "id.token.claim": "true",
+      "userinfo.token.claim": "true",
+      "claim.name": "groups"
+     }
+    }
+   ]
+  }
+ ]
+}

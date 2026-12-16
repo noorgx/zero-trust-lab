@@ -1,0 +1,48 @@
+# Identity-aware proxy: every app request is checked against the user's identity and group, on
+# every request. Apps get a signed identity header (X-Pomerium-Jwt-Assertion) to verify themselves.
+address: :443
+authenticate_service_url: https://authenticate.zt.lab
+certificate_file: /certs/zt.crt
+certificate_key_file: /certs/zt.key
+certificate_authority_file: /certs/ca.crt
+idp_provider: oidc
+idp_provider_url: https://auth.zt.lab/realms/zt
+idp_client_id: pomerium
+idp_client_secret: pomerium-lab-client-secret
+idp_scopes: [openid, profile, email]
+# Lab-only secrets (32 random bytes, base64). Production: from the secret store.
+shared_secret: bGFiLW9ubHktc2hhcmVkLXNlY3JldC0zMmJ5dGVzISE=
+cookie_secret: bGFiLW9ubHktY29va2llLXNlY3JldC0zMmJ5dGVzISE=
+cookie_expire: 8h
+# Signs the identity JWT apps verify (JWKS at /.well-known/pomerium/jwks.json). Lab key, generated
+# by certs; production: from the secret store.
+signing_key_file: /certs/signing.key
+jwt_claims_headers: [email, groups]
+log_level: info
+routes:
+  # The IdP itself, public so the login page loads; MFA is enforced by Keycloak.
+  - from: https://auth.zt.lab
+    to: http://10.10.99.30:8080
+    allow_public_unauthenticated_access: true
+    preserve_host_header: true
+  - from: https://gitea.zt.lab
+    to: http://10.10.20.10:3000
+    pass_identity_headers: true
+    policy:
+      - allow:
+          or:
+            - claim/groups: engineering
+  - from: https://payroll.zt.lab
+    to: http://10.10.20.20:8080
+    pass_identity_headers: true
+    policy:
+      - allow:
+          or:
+            - claim/groups: finance
+  - from: https://grafana.zt.lab
+    to: http://10.10.99.40:3000
+    pass_identity_headers: true
+    policy:
+      - allow:
+          or:
+            - claim/groups: it-admins

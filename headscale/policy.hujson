@@ -1,0 +1,23 @@
+// Per user AND per device. Groups come from the people; tags come from the device (only IT can
+// tag a laptop as managed). The connector advertises the office server subnet.
+{
+  "groups": {
+    "group:engineering": ["alice@", "ivan@"],
+    "group:finance": ["bob@"],
+    "group:it": ["ivan@"]
+  },
+  "tagOwners": {
+    "tag:managed": ["group:it"],
+    "tag:connector": ["group:it"]
+  },
+  "autoApprovers": {
+    "routes": { "10.10.20.0/24": ["tag:connector"] }
+  },
+  "acls": [
+    // Engineers reach Git (web and SSH) from any of their devices.
+    { "action": "accept", "src": ["group:engineering"], "dst": ["10.10.20.10:22,3000"] },
+    // Payroll only from IT-tagged (managed) laptops. Tagged devices carry no user, so the user
+    // check is the app's: payroll verifies the identity token on every request.
+    { "action": "accept", "src": ["tag:managed"], "dst": ["10.10.20.20:8080"] }
+  ]
+}

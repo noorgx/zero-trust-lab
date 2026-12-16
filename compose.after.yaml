@@ -1,0 +1,179 @@
+# "After": zones behind one firewall, SSO + MFA, identity-aware proxy, device-aware remote access,
+# site-to-site WireGuard to the AWS VPC, logs to Wazuh and Loki. docker compose -f compose.after.yaml up -d
+name: zt-after
+
+x-client: &client
+  image: instrumentisto/nmap:7.98
+  cap_add: [NET_ADMIN]
+  entrypoint: ["/bin/sh", "-c"]
+
+# Zone networks: no Docker NAT, so the only way out of a zone is the firewall. (Docker's
+# "internal" networks drop routed traffic before it reaches the router, so they cannot be used.)
+networks:
+  users:   { driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }, ipam: { config: [{ subnet: 10.10.10.0/24, gateway: 10.10.10.1 }] } }
+  servers: { driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }, ipam: { config: [{ subnet: 10.10.20.0/24, gateway: 10.10.20.1 }] } }
+  data:    { driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }, ipam: { config: [{ subnet: 10.10.21.0/24, gateway: 10.10.21.1 }] } }
+  guest:   { driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }, ipam: { config: [{ subnet: 10.10.30.0/24, gateway: 10.10.30.1 }] } }
+  dmz:     { driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }, ipam: { config: [{ subnet: 10.10.50.0/24, gateway: 10.10.50.1 }] } }
+  mgmt:    { driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }, ipam: { config: [{ subnet: 10.10.99.0/24, gateway: 10.10.99.1 }] } }
+  aws:     { driver_opts: { com.docker.network.bridge.enable_ip_masquerade: "false" }, ipam: { config: [{ subnet: 10.20.10.0/24, gateway: 10.20.10.1 }] } }
+  wan:     { ipam: { config: [{ subnet: 198.18.0.0/24, gateway: 198.18.0.1 }] } }
+
+services:
+  router:
+    build: ./router
+    image: zt-router
+    cap_add: [NET_ADMIN, NET_RAW]
+    sysctls: { net.ipv4.ip_forward: 1 }
+    volumes: ["./certs/wg:/wg:ro"]
+    networks:
+      users: { ipv4_address: 10.10.10.254 }
+      servers: { ipv4_address: 10.10.20.254 }
+      data: { ipv4_address: 10.10.21.254 }
+      guest: { ipv4_address: 10.10.30.254 }
+      dmz: { ipv4_address: 10.10.50.254 }
+      mgmt: { ipv4_address: 10.10.99.254 }
+      wan: { ipv4_address: 198.18.0.10 }
+
+  # ---- servers and data zones ----
+  gitea:
+    image: gitea/gitea:1.25
+    environment: { GITEA__security__INSTALL_LOCK: "true", GITEA__server__ROOT_URL: "https://gitea.zt.lab/", GITEA__service__DISABLE_REGISTRATION: "true" }
+    networks: { servers: { ipv4_address: 10.10.20.10 } }
+  payroll:
+    build: ./apps/payroll
+    image: zt-payroll
+    environment: { MODE: zerotrust, DATABASE_URL: "postgresql://payroll:payroll@10.10.21.10:5432/payroll" }
+    volumes: ["./certs/ca.crt:/certs/ca.crt:ro"]
+    extra_hosts: ["authenticate.zt.lab:10.10.50.10"]
+    networks: { servers: { ipv4_address: 10.10.20.20 } }
+  # Payroll and the JWKS fetch need routes through the router; a sidecar sets them in payroll's netns.
+  payroll-routes:
+    image: alpine:3.22
+    network_mode: "service:payroll"
+    cap_add: [NET_ADMIN]
+    command: ["sh", "-c", "ip route replace 10.0.0.0/8 via 10.10.20.254 && echo routes set && sleep infinity"]
+  db:
+    image: postgres:17-alpine
+    environment: { POSTGRES_USER: payroll, POSTGRES_PASSWORD: payroll, POSTGRES_DB: payroll }
+    volumes: ["./apps/db-init.sql:/docker-entrypoint-initdb.d/init.sql:ro"]
+    networks: { data: { ipv4_address: 10.10.21.10 } }
+
+  # ---- dmz ----
+  pomerium:
+    image: pomerium/pomerium:v0.31.2
+    volumes: ["./pomerium/config.yaml:/pomerium/config.yaml:ro", "./certs:/certs:ro"]
+    extra_hosts: ["auth.zt.lab:10.10.50.10", "authenticate.zt.lab:10.10.50.10"]
+    networks: { dmz: { ipv4_address: 10.10.50.10 } }
+  pomerium-routes:
+    image: alpine:3.22
+    network_mode: "service:pomerium"
+    cap_add: [NET_ADMIN]
+    command: ["sh", "-c", "ip route replace 10.0.0.0/8 via 10.10.50.254 && sleep infinity"]
+  headscale:
+    image: headscale/headscale:0.27.1
+    command: ["serve"]
+    volumes: ["./headscale/config.yaml:/etc/headscale/config.yaml:ro", "./headscale/policy.hujson:/etc/headscale/policy.hujson:ro", "hsdata:/var/lib/headscale"]
+    networks: { dmz: { ipv4_address: 10.10.50.20 }, wan: { ipv4_address: 198.18.0.30 } }
+  # Connector: joins the tailnet as tag:connector and advertises the server zone.
+  ts-gw:
+    image: tailscale/tailscale:v1.90.6
+    cap_add: [NET_ADMIN]
+    environment: { TS_USERSPACE: "true", TS_STATE_DIR: /var/lib/tailscale, TS_EXTRA_ARGS: "--login-server=http://198.18.0.30:8080 --advertise-routes=10.10.20.0/24", TS_AUTHKEY: "file:/keys/connector" }
+    volumes: ["./headscale/keys:/keys:ro"]
+    networks: { dmz: { ipv4_address: 10.10.50.30 }, wan: { ipv4_address: 198.18.0.31 } }
+    entrypoint: ["/bin/sh", "-c", "ip route replace 10.10.20.0/24 via 10.10.50.254 && exec /usr/local/bin/containerboot"]
+
+  # ---- users and guest zones ----
+  alice-desk:
+    <<: *client
+    command: ["ip route replace default via 10.10.10.254 && sleep infinity"]
+    extra_hosts: ["auth.zt.lab:10.10.50.10", "authenticate.zt.lab:10.10.50.10", "gitea.zt.lab:10.10.50.10", "payroll.zt.lab:10.10.50.10", "grafana.zt.lab:10.10.50.10"]
+    networks: { users: { ipv4_address: 10.10.10.21 } }
+  attacker:
+    <<: *client
+    build: ./pentest
+    image: zt-pentest
+    command: ["ip route replace default via 10.10.10.254 && sleep infinity"]
+    volumes: ["./pentest:/pentest:ro", "./pentest/results:/out"]
+    networks: { users: { ipv4_address: 10.10.10.66 } }
+  guest-phone:
+    <<: *client
+    command: ["ip route replace default via 10.10.30.254 && sleep infinity"]
+    networks: { guest: { ipv4_address: 10.10.30.50 } }
+
+  # ---- remote: employees at home on the internet (wan) ----
+  # Alice's laptop at home (her user, untagged): the engineering rule applies.
+  alice-laptop:
+    image: tailscale/tailscale:v1.90.6
+    environment: { TS_USERSPACE: "true", TS_STATE_DIR: /var/lib/tailscale, TS_EXTRA_ARGS: "--login-server=http://198.18.0.30:8080 --accept-routes", TS_AUTHKEY: "file:/keys/alice" }
+    volumes: ["./headscale/keys:/keys:ro"]
+    networks: { wan: { ipv4_address: 198.18.0.51 } }
+  # A finance laptop enrolled by IT (tag:managed): the only kind of device that reaches payroll.
+  fin-laptop:
+    image: tailscale/tailscale:v1.90.6
+    environment: { TS_USERSPACE: "true", TS_STATE_DIR: /var/lib/tailscale, TS_EXTRA_ARGS: "--login-server=http://198.18.0.30:8080 --accept-routes", TS_AUTHKEY: "file:/keys/fin-managed" }
+    volumes: ["./headscale/keys:/keys:ro"]
+    networks: { wan: { ipv4_address: 198.18.0.53 } }
+  # Bob's own laptop (not managed): kernel TUN so the pentest can scan through the tailnet.
+  bob-byod:
+    image: tailscale/tailscale:v1.90.6
+    cap_add: [NET_ADMIN, NET_RAW]
+    devices: ["/dev/net/tun:/dev/net/tun"]
+    environment: { TS_USERSPACE: "false", TS_STATE_DIR: /var/lib/tailscale, TS_EXTRA_ARGS: "--login-server=http://198.18.0.30:8080 --accept-routes", TS_AUTHKEY: "file:/keys/bob-byod" }
+    entrypoint: ["/bin/sh", "-c", "apk add --no-cache nmap nmap-scripts python3 py3-psycopg libpq >/dev/null; exec /usr/local/bin/containerboot"]
+    volumes: ["./headscale/keys:/keys:ro", "./pentest:/pentest:ro", "./pentest/results:/out"]
+    networks: { wan: { ipv4_address: 198.18.0.52 } }
+
+  # ---- mgmt zone ----
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.4
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: admin-lab-only
+      KC_HOSTNAME: https://auth.zt.lab
+      KC_PROXY_HEADERS: xforwarded
+      KC_HTTP_ENABLED: "true"
+      KC_HEALTH_ENABLED: "true"
+    volumes: ["./keycloak/zt-realm.json:/opt/keycloak/data/import/zt-realm.json:ro"]
+    networks: { mgmt: { ipv4_address: 10.10.99.30 } }
+  wazuh:
+    image: wazuh/wazuh-manager:4.14.1
+    volumes: ["./logs/wazuh/ossec.conf:/wazuh-config-mount/etc/ossec.conf:ro", "./logs/wazuh/local_decoder.xml:/var/ossec/etc/decoders/local_decoder.xml:ro", "./logs/wazuh/local_rules.xml:/var/ossec/etc/rules/local_rules.xml:ro", "wazuh-alerts:/var/ossec/logs/alerts"]
+    networks: { mgmt: { ipv4_address: 10.10.99.20 } }
+  loki:
+    image: grafana/loki:3.5.8
+    command: ["-config.file=/etc/loki/local-config.yaml"]
+    networks: { mgmt: { ipv4_address: 10.10.99.21 } }
+  alloy:
+    image: grafana/alloy:v1.11.3
+    command: ["run", "/etc/alloy/config.alloy"]
+    volumes: ["./logs/config.alloy:/etc/alloy/config.alloy:ro", "wazuh-alerts:/wazuh:ro", "/var/run/docker.sock:/var/run/docker.sock:ro"]
+    networks: { mgmt: { ipv4_address: 10.10.99.22 } }
+  grafana:
+    image: grafana/grafana:12.3.0
+    environment: { GF_AUTH_ANONYMOUS_ENABLED: "true", GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer, GF_SECURITY_ADMIN_PASSWORD: admin-lab-only }
+    volumes: ["./logs/grafana:/etc/grafana/provisioning:ro"]
+    ports: ["127.0.0.1:3399:3000"]
+    networks: { mgmt: { ipv4_address: 10.10.99.40 }, wan: { ipv4_address: 198.18.0.40 } }
+
+  # ---- AWS VPC (site 2) ----
+  aws-gw:
+    build: ./router
+    image: zt-router
+    cap_add: [NET_ADMIN, NET_RAW]
+    sysctls: { net.ipv4.ip_forward: 1 }
+    volumes: ["./certs/wg:/wg:ro", "./aws-gw/start.sh:/aws-start.sh:ro"]
+    entrypoint: ["/bin/sh", "/aws-start.sh"]
+    networks: { aws: { ipv4_address: 10.20.10.254 }, wan: { ipv4_address: 198.18.0.20 } }
+  aws-api:
+    image: python:3.13-alpine
+    cap_add: [NET_ADMIN]
+    command: ["sh", "-c", "ip route replace 10.10.0.0/16 via 10.20.10.254 && python /srv/server.py"]
+    volumes: ["./apps/awsapi/server.py:/srv/server.py:ro"]
+    networks: { aws: { ipv4_address: 10.20.10.10 } }
+
+volumes:
+  hsdata:
+  wazuh-alerts:
