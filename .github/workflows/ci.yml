@@ -1,0 +1,47 @@
+name: ci
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  static:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - name: Firewall policy parses (nft -c)
+        run: docker run --rm --cap-add NET_ADMIN -v "$PWD/router:/r:ro" alpine:3.22 sh -c "apk add -q nftables && nft -c -f /r/policy.nft"
+      - name: Headscale ACL policy is valid
+        run: docker run --rm -v "$PWD/headscale:/etc/headscale:ro" headscale/headscale:0.27.1 policy check --file /etc/headscale/policy.hujson
+      - name: Compose files
+        run: docker compose -f compose.before.yaml config -q && docker compose -f compose.after.yaml config -q
+      - uses: hashicorp/setup-terraform@v3
+      - run: terraform fmt -check -recursive && terraform init -backend=false && terraform validate
+        working-directory: deploy/terraform
+
+  lab:
+    needs: static
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker run --rm -v "$PWD/certs:/c" -w /c alpine:3.22 sh make.sh
+      - name: Before (flat network, shared VPN) and its pentest
+        run: |
+          docker compose -f compose.before.yaml up -d --build
+          sleep 20
+          docker compose -f compose.before.yaml exec -T attacker sh /pentest/scan.sh before-office
+          docker compose -f compose.before.yaml exec -T remote-laptop sh /pentest/scan.sh before-vpn
+          docker compose -f compose.before.yaml down
+      - name: After (zero trust), checks, identity, pentest
+        run: |
+          bash scripts/up-after.sh
+          sleep 60
+          bash scripts/checks-after.sh
+          bash scripts/identity.sh
+          docker compose -f compose.after.yaml exec -T attacker sh /pentest/scan.sh after-office
+          docker compose -f compose.after.yaml exec -T bob-byod sh /pentest/scan.sh after-remote
+          python3 pentest/report.py
+      - uses: actions/upload-artifact@v5
+        if: always()
+        with: { name: pentest, path: pentest/results }
