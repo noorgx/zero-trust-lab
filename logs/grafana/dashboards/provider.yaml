@@ -1,0 +1,3 @@
+apiVersion: 1
+providers:
+  - { name: zt, folder: Zero Trust, type: file, options: { path: /etc/grafana/provisioning/dashboards } }

@@ -1,0 +1,22 @@
+<group name="zero-trust,firewall,">
+  <rule id="100100" level="5">
+    <decoded_as>zt-firewall</decoded_as>
+    <description>Zone policy drop: $(srcip) ($(srcintf)) to $(dstip):$(dstport) ($(dstintf))</description>
+  </rule>
+  <rule id="100101" level="10" frequency="20" timeframe="60">
+    <if_matched_sid>100100</if_matched_sid>
+    <same_source_ip />
+    <description>Possible network scan: 20+ blocked connections from $(srcip) in 60 s</description>
+    <mitre><id>T1046</id></mitre>
+  </rule>
+  <rule id="100102" level="8">
+    <if_sid>100100</if_sid>
+    <field name="dstintf">^mgmt$</field>
+    <description>Blocked attempt to reach the management zone from $(srcip)</description>
+  </rule>
+  <rule id="100103" level="8">
+    <if_sid>100100</if_sid>
+    <field name="dstintf">^data$</field>
+    <description>Blocked attempt to reach the database zone from $(srcip)</description>
+  </rule>
+</group>

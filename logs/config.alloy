@@ -1,0 +1,35 @@
+// Wazuh alerts (JSON) and container logs (router drops, Pomerium decisions, Keycloak logins) -> Loki.
+loki.write "local" {
+  endpoint { url = "http://10.10.99.21:3100/loki/api/v1/push" }
+}
+
+local.file_match "wazuh" { path_targets = [{ "__path__" = "/wazuh/alerts.json", "job" = "wazuh" }] }
+loki.source.file "wazuh" {
+  targets    = local.file_match.wazuh.targets
+  forward_to = [loki.process.wazuh.receiver]
+}
+loki.process "wazuh" {
+  stage.json { expressions = { level = "rule.level", rule = "rule.id", srcip = "data.srcip" } }
+  stage.labels { values = { level = "", rule = "" } }
+  forward_to = [loki.write.local.receiver]
+}
+
+discovery.docker "all" { host = "unix:///var/run/docker.sock" }
+discovery.relabel "containers" {
+  targets = discovery.docker.all.targets
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/zt-after-(router|pomerium|keycloak|payroll|headscale|aws-gw)-1"
+    action        = "keep"
+  }
+  rule {
+    source_labels = ["__meta_docker_container_name"]
+    regex         = "/zt-after-(.*)-1"
+    target_label  = "service"
+  }
+}
+loki.source.docker "containers" {
+  host       = "unix:///var/run/docker.sock"
+  targets    = discovery.relabel.containers.output
+  forward_to = [loki.write.local.receiver]
+}

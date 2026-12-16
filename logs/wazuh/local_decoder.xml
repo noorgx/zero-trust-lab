@@ -1,0 +1,9 @@
+<!-- Firewall drops from the office router: ulogd2 prints netfilter fields after the ZT-DROP prefix. -->
+<decoder name="zt-firewall">
+  <prematch>ZT-DROP |ZT-INPUT-DROP </prematch>
+</decoder>
+<decoder name="zt-firewall-fields">
+  <parent>zt-firewall</parent>
+  <regex>IN=(\S*) OUT=(\S*) \.*SRC=(\S+) DST=(\S+) \.*PROTO=(\S+) \.*DPT=(\d+)</regex>
+  <order>srcintf, dstintf, srcip, dstip, protocol, dstport</order>
+</decoder>

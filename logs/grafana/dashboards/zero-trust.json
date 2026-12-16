@@ -1,0 +1,175 @@
+{
+ "title": "Zero trust network",
+ "uid": "zt",
+ "time": {
+  "from": "now-1h",
+  "to": "now"
+ },
+ "refresh": "10s",
+ "schemaVersion": 39,
+ "panels": [
+  {
+   "id": 1,
+   "title": "Blocked connections (firewall)",
+   "type": "timeseries",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 0,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(count_over_time({service=\"router\"} |= \"ZT-DROP\" [1m]))",
+     "queryType": "range",
+     "legendFormat": "drops per minute"
+    }
+   ]
+  },
+  {
+   "id": 2,
+   "title": "Wazuh alerts by rule",
+   "type": "timeseries",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 0,
+    "w": 12,
+    "h": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum by (rule) (count_over_time({job=\"wazuh\"} [5m]))",
+     "queryType": "range",
+     "legendFormat": "rule {{rule}}"
+    }
+   ]
+  },
+  {
+   "id": 3,
+   "title": "Blocked: top sources",
+   "type": "bargauge",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 8,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "topk(5, sum by (src) (count_over_time({service=\"router\"} |= \"ZT-DROP\" | regexp \"SRC=(?P<src>[0-9.]+)\" [15m])))",
+     "queryType": "range",
+     "legendFormat": "{{src}}"
+    }
+   ],
+   "options": {
+    "displayMode": "basic",
+    "orientation": "horizontal"
+   }
+  },
+  {
+   "id": 4,
+   "title": "Login failures (Keycloak)",
+   "type": "stat",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "gridPos": {
+    "x": 8,
+    "y": 8,
+    "w": 4,
+    "h": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(count_over_time({service=\"keycloak\"} |= \"LOGIN_ERROR\" [5m]))",
+     "queryType": "range",
+     "legendFormat": "login failures"
+    }
+   ]
+  },
+  {
+   "id": 5,
+   "title": "Proxy denials (Pomerium 403)",
+   "type": "stat",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "gridPos": {
+    "x": 12,
+    "y": 8,
+    "w": 4,
+    "h": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "sum(count_over_time({service=\"pomerium\"} |= \"authorize check\" |= \"\\\"allow\\\":false\" [5m]))",
+     "queryType": "range",
+     "legendFormat": "denials"
+    }
+   ]
+  },
+  {
+   "id": 6,
+   "title": "High-severity Wazuh alerts",
+   "type": "logs",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "gridPos": {
+    "x": 16,
+    "y": 8,
+    "w": 8,
+    "h": 8
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "{job=\"wazuh\", level=~\"8|9|10|11|12\"}",
+     "queryType": "range"
+    }
+   ]
+  },
+  {
+   "id": 7,
+   "title": "Firewall drop log",
+   "type": "logs",
+   "datasource": {
+    "type": "loki",
+    "uid": "loki"
+   },
+   "gridPos": {
+    "x": 0,
+    "y": 16,
+    "w": 24,
+    "h": 9
+   },
+   "targets": [
+    {
+     "refId": "A",
+     "expr": "{service=\"router\"} |= \"ZT-DROP\"",
+     "queryType": "range"
+    }
+   ]
+  }
+ ]
+}
