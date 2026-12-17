@@ -1,0 +1,6 @@
+01-sso-login.png: "Keycloak sign-in through the proxy"
+02-mfa-totp.png: "TOTP required"
+03-gitea-after-sso.png: "Git after SSO (engineering)"
+04-payroll-denied-engineering.png: "Payroll denied to engineering"
+05-payroll-finance.png: "Payroll for finance: the app verified bob@zt.lab"
+06-grafana-zero-trust.png: "Drops, alerts, top sources"
